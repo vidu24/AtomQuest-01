@@ -1,0 +1,438 @@
+// AtomQuest Goal Tracking Portal — enterprise schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum Role {
+  EMPLOYEE
+  MANAGER
+  ADMIN
+}
+
+enum GoalSheetStatus {
+  DRAFT
+  SUBMITTED
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  REVISION_REQUESTED
+}
+
+enum GoalStatus {
+  DRAFT
+  ACTIVE
+  COMPLETED
+  CANCELLED
+  LOCKED
+}
+
+enum UomType {
+  NUMBER
+  PERCENTAGE
+  CURRENCY
+  BOOLEAN
+  RATING
+  TEXT
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum CheckInStatus {
+  DRAFT
+  SUBMITTED
+  REVIEWED
+}
+
+enum CheckInGoalStatus {
+  NOT_STARTED
+  ON_TRACK
+  COMPLETED
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  SUBMIT
+  APPROVE
+  REJECT
+  REVISION
+  LOGIN
+  LOGOUT
+  SYNC
+  ASSIGN
+}
+
+enum NotificationType {
+  APPROVAL_REQUEST
+  APPROVAL_DECISION
+  CHECKIN_REMINDER
+  GOAL_SHEET_STATUS
+  SYSTEM
+}
+
+enum TrackingType {
+  MAXIMIZE
+  MINIMIZE
+  ZERO_BASED
+  TIMELINE
+}
+
+// ─── Identity & Auth ─────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  passwordHash  String?
+  role          Role      @default(EMPLOYEE)
+  department    String?
+  jobTitle      String?
+  image         String?
+  emailVerified DateTime?
+  isActive      Boolean   @default(true)
+  managerId     String?
+  manager       User?     @relation("UserHierarchy", fields: [managerId], references: [id], onDelete: SetNull)
+  directReports User[]    @relation("UserHierarchy")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts              Account[]
+  sessions              Session[]
+  goalSheets            GoalSheet[]            @relation("GoalSheetOwner")
+  reviewedGoalSheets    GoalSheet[]            @relation("GoalSheetReviewer")
+  checkInsSubmitted     CheckIn[]              @relation("CheckInOwner")
+  checkInsReviewed      CheckIn[]              @relation("CheckInReviewer")
+  comments              Comment[]
+  auditLogs             AuditLog[]
+  notifications         Notification[]
+  approvalRequests      ApprovalRequest[]      @relation("ApprovalApprover")
+  sharedGoalsCreated    SharedGoal[]           @relation("SharedGoalCreator")
+  sharedGoalsOwned      SharedGoal[]           @relation("SharedGoalPrimaryOwner")
+  sharedGoalAssignments SharedGoalAssignment[]
+
+  @@index([role])
+  @@index([managerId])
+  @@index([isActive])
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ─── Goal Cycles ─────────────────────────────────────────────────────────────
+
+model GoalCycle {
+  id        String   @id @default(cuid())
+  name      String
+  year      Int
+  quarter   Int?
+  startDate DateTime
+  endDate   DateTime
+  isActive  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  goalSheets  GoalSheet[]
+  sharedGoals SharedGoal[]
+
+  @@unique([year, quarter])
+  @@index([isActive])
+  @@index([startDate, endDate])
+  @@map("goal_cycles")
+}
+
+// ─── Goal Sheets & Goals ─────────────────────────────────────────────────────
+
+model GoalSheet {
+  id              String          @id @default(cuid())
+  userId          String
+  cycleId         String
+  status          GoalSheetStatus @default(DRAFT)
+  submittedAt     DateTime?
+  approvedAt      DateTime?
+  rejectedAt      DateTime?
+  reviewedById    String?
+  rejectionReason String?         @db.Text
+  version         Int             @default(1)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  user      User      @relation("GoalSheetOwner", fields: [userId], references: [id], onDelete: Cascade)
+  cycle     GoalCycle @relation(fields: [cycleId], references: [id], onDelete: Restrict)
+  reviewer  User?     @relation("GoalSheetReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  goals     Goal[]
+  checkIns  CheckIn[]
+  approvals ApprovalRequest[]
+  comments  Comment[]
+
+  @@unique([userId, cycleId])
+  @@index([status])
+  @@index([cycleId, status])
+  @@index([reviewedById])
+  @@index([submittedAt])
+  @@map("goal_sheets")
+}
+
+model Goal {
+  id           String     @id @default(cuid())
+  goalSheetId  String
+  title        String
+  description  String     @db.Text
+  thrustArea   String
+  uomType      UomType
+  trackingType TrackingType @default(MAXIMIZE)
+  target       String
+  weightage    Decimal    @db.Decimal(5, 2)
+  status       GoalStatus @default(DRAFT)
+  sortOrder    Int        @default(0)
+  sharedGoalId         String?
+  actualValue          String?
+  achievementPercent   Decimal?   @db.Decimal(5, 2)
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  goalSheet        GoalSheet           @relation(fields: [goalSheetId], references: [id], onDelete: Cascade)
+  sharedGoal       SharedGoal?         @relation(fields: [sharedGoalId], references: [id], onDelete: SetNull)
+  checkInEntries   CheckInGoalEntry[]
+  comments         Comment[]
+
+  @@index([goalSheetId])
+  @@index([sharedGoalId])
+  @@index([thrustArea])
+  @@index([status])
+  @@map("goals")
+}
+
+// ─── Shared Goals ────────────────────────────────────────────────────────────
+
+model SharedGoal {
+  id                   String   @id @default(cuid())
+  cycleId              String
+  title                String
+  description          String   @db.Text
+  thrustArea           String
+  uomType              UomType
+  trackingType         TrackingType @default(MAXIMIZE)
+  target               String
+  department           String?
+  isActive             Boolean  @default(true)
+  createdById          String
+  primaryOwnerId       String?
+  achievementValue     String?
+  achievementPercent   Decimal? @db.Decimal(5, 2)
+  version              Int      @default(1)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  cycle        GoalCycle              @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  createdBy    User                   @relation("SharedGoalCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  primaryOwner User?                  @relation("SharedGoalPrimaryOwner", fields: [primaryOwnerId], references: [id], onDelete: SetNull)
+  assignments  SharedGoalAssignment[]
+  linkedGoals  Goal[]
+
+  @@index([cycleId, isActive])
+  @@index([createdById])
+  @@index([primaryOwnerId])
+  @@index([department])
+  @@index([thrustArea])
+  @@map("shared_goals")
+}
+
+model SharedGoalAssignment {
+  id           String   @id @default(cuid())
+  sharedGoalId String
+  userId       String
+  assignedAt   DateTime @default(now())
+
+  sharedGoal SharedGoal @relation(fields: [sharedGoalId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([sharedGoalId, userId])
+  @@index([userId])
+  @@map("shared_goal_assignments")
+}
+
+// ─── Approval Workflow ───────────────────────────────────────────────────────
+
+model ApprovalRequest {
+  id           String         @id @default(cuid())
+  goalSheetId  String
+  approverId   String
+  status       ApprovalStatus @default(PENDING)
+  sequence     Int            @default(1)
+  comments     String?        @db.Text
+  decidedAt    DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  goalSheet GoalSheet @relation(fields: [goalSheetId], references: [id], onDelete: Cascade)
+  approver  User      @relation("ApprovalApprover", fields: [approverId], references: [id], onDelete: Restrict)
+
+  @@index([goalSheetId, status])
+  @@index([approverId, status])
+  @@index([status, createdAt])
+  @@map("approval_requests")
+}
+
+// ─── Quarterly Check-ins ─────────────────────────────────────────────────────
+
+model CheckIn {
+  id           String        @id @default(cuid())
+  goalSheetId  String
+  userId       String
+  quarter      Int
+  year         Int
+  status       CheckInStatus @default(DRAFT)
+  submittedAt  DateTime?
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  goalSheet GoalSheet          @relation(fields: [goalSheetId], references: [id], onDelete: Cascade)
+  user      User               @relation("CheckInOwner", fields: [userId], references: [id], onDelete: Cascade)
+  reviewer  User?              @relation("CheckInReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  entries   CheckInGoalEntry[]
+  comments  Comment[]
+
+  @@unique([goalSheetId, quarter, year])
+  @@index([userId, status])
+  @@index([status, submittedAt])
+  @@map("check_ins")
+}
+
+model CheckInGoalEntry {
+  id                 String            @id @default(cuid())
+  checkInId          String
+  goalId             String
+  actualValue        String?
+  goalStatus         CheckInGoalStatus @default(NOT_STARTED)
+  achievementPercent Decimal?          @db.Decimal(5, 2)
+  narrative          String?           @db.Text
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  checkIn CheckIn @relation(fields: [checkInId], references: [id], onDelete: Cascade)
+  goal    Goal    @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@unique([checkInId, goalId])
+  @@index([goalId])
+  @@map("check_in_goal_entries")
+}
+
+// ─── Comments ────────────────────────────────────────────────────────────────
+
+model Comment {
+  id          String   @id @default(cuid())
+  userId      String
+  body        String   @db.Text
+  goalSheetId String?
+  goalId      String?
+  checkInId   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  goalSheet GoalSheet? @relation(fields: [goalSheetId], references: [id], onDelete: Cascade)
+  goal      Goal?      @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  checkIn   CheckIn?   @relation(fields: [checkInId], references: [id], onDelete: Cascade)
+
+  @@index([goalSheetId])
+  @@index([goalId])
+  @@index([checkInId])
+  @@index([userId, createdAt])
+  @@map("comments")
+}
+
+// ─── Audit & Notifications ───────────────────────────────────────────────────
+
+model AuditLog {
+  id         String      @id @default(cuid())
+  userId     String?
+  action     AuditAction
+  entityType String
+  entityId   String
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?     @db.Text
+  createdAt  DateTime    @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([entityType, entityId])
+  @@index([action, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String           @db.Text
+  link      String?
+  read      Boolean          @default(false)
+  metadata  Json?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([userId, createdAt])
+  @@index([type])
+  @@map("notifications")
+}
